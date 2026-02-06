@@ -1,4 +1,0 @@
-# Manager package
-from agents.manager.manager_agent import ManagerAgent
-
-__all__ = ["ManagerAgent"]
