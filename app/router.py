@@ -1,38 +1,93 @@
-from __future__ import annotations
+# =============================================================================
+# app/router.py
+# =============================================================================
+"""
+Main API router that aggregates all module routers.
 
-from fastapi import APIRouter, Request
+Defines health check endpoints and versioned API routes.
+"""
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
-from app.routing import CustomRequestRoute
-from app.common.responses import APIResponse
-
-# Import your module routers here as you add modules.
-# Example:
-# from some_module.routes import some_module_router
-
-
-def build_api_router() -> APIRouter:
-    api_router = APIRouter()
-
-    health_router = APIRouter(route_class=CustomRequestRoute)
-
-    @health_router.get("/_healthz", include_in_schema=False)
-    async def healthz(request: Request) -> APIResponse[dict]:
-        request_id = getattr(request.state, "correlation_id", None)
-        return APIResponse.success_response({"status": "ok"}, request_id=request_id)
-
-    @health_router.get("/_readyz", include_in_schema=False)
-    async def readyz(request: Request) -> APIResponse[dict]:
-        request_id = getattr(request.state, "correlation_id", None)
-        return APIResponse.success_response({"status": "ready"}, request_id=request_id)
-
-    api_router.include_router(health_router)
-
-    v1_router = APIRouter(prefix="/v1.0", route_class=CustomRequestRoute)
-
-    # v1_router.include_router(some_module_router, prefix="/some", tags=["some"])
-
-    api_router.include_router(v1_router)
-    return api_router
+from config.settings import loaded_config
 
 
-api_router = build_api_router()
+# =============================================================================
+# Health Check Endpoints
+# =============================================================================
+
+async def healthz():
+    """
+    Liveness probe - returns 200 if process is alive.
+
+    Used by Kubernetes for liveness checks.
+    """
+    return JSONResponse(status_code=200, content={"success": True})
+
+
+async def readyz():
+    """
+    Readiness probe - returns 200 only if dependencies are ready.
+
+    Checks database connectivity.
+    Used by Kubernetes for readiness checks.
+    """
+    try:
+        from utils.connection_handler import get_connection_handler_for_app
+        from sqlalchemy import text
+
+        async with get_connection_handler_for_app() as conn:
+            await conn.session.execute(text("SELECT 1"))
+
+        return JSONResponse(status_code=200, content={"success": True})
+    except Exception as e:
+        return JSONResponse(
+            status_code=503,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# Main API Router
+# =============================================================================
+
+api_router = APIRouter()
+
+
+# =============================================================================
+# Versioned API Routes (v1.0)
+# =============================================================================
+
+api_router_v1 = APIRouter(prefix='/v1.0')
+
+# Import and include module routers
+if loaded_config.server_type == "public":
+    from orchestration.routes import router as orchestration_router
+    api_router_v1.include_router(orchestration_router)
+
+
+# =============================================================================
+# Health Check Routes (no prefix, not in OpenAPI schema)
+# =============================================================================
+
+api_router_healthz = APIRouter()
+api_router_healthz.add_api_route(
+    "/_healthz",
+    methods=['GET'],
+    endpoint=healthz,
+    include_in_schema=False
+)
+api_router_healthz.add_api_route(
+    "/_readyz",
+    methods=['GET'],
+    endpoint=readyz,
+    include_in_schema=False
+)
+
+
+# =============================================================================
+# Assemble All Routers
+# =============================================================================
+
+api_router.include_router(api_router_healthz)  # Health checks at root
+api_router.include_router(api_router_v1)       # Versioned API at /v1.0

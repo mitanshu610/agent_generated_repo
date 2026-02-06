@@ -1,78 +1,53 @@
+# =============================================================================
+# Dockerfile - Ubuntu 24.04 + Python 3.12
+# =============================================================================
+
 FROM ubuntu:24.04
 
-ENV LC_ALL C.UTF-8
-ENV LANG C.UTF-8
-ENV TZ=UTC
+# Environment variables
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app
 
-RUN apt-get update -y \
-    && apt-get upgrade -y \
-    && apt-get dist-upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    wget \
-    software-properties-common \
-    gnupg \
-    ca-certificates \
-    tzdata \
-    python3 \
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    python3.12 \
+    python3.12-venv \
+    python3.12-dev \
     python3-pip \
-    python3-venv \
-    python3-dev \
-    pkg-config \
-    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
-    && cd /usr/local/bin \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     curl \
-    openssh-server \
     git \
-    librdkafka-dev \
-    bash \
     build-essential \
-    gcc \
-    g++ \
-    libc6-dev \
-    libssl-dev \
-    libffi-dev \
     libpq-dev \
-    postgresql-client \
-    libpython3-dev \
-    # Additional libraries
-    libuv1-dev \
-    libuv1 \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/*
 
-# Update system packages and install required dependencies, including LTS Vim version
+# Set Python 3.12 as default
+RUN ln -sf /usr/bin/python3.12 /usr/bin/python3 && \
+    ln -sf /usr/bin/python3 /usr/bin/python
 
-# Install Node.js for MCP stdio servers
-RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - \
-    && apt-get install -y nodejs \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Create app directory
+WORKDIR /app
 
-WORKDIR /srv/hello_world
+# Install Python dependencies
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --break-system-packages -r requirements.txt
 
-# Create and activate virtual environment
-RUN python3 -m venv /srv/hello_world/venv
-ENV PATH="/srv/hello_world/venv/bin:$PATH"
-ENV VIRTUAL_ENV="/srv/hello_world/venv"
-
-COPY ./requirements/requirements.txt .
-
-# Adding Gitlab Repo Keyspip
-ARG AZURE_PRIVATE_TOKEN_BASE64
-
-RUN curl -s -H "Authorization: Basic $AZURE_PRIVATE_TOKEN_BASE64" "https://dev.azure.com/GoFynd/Infrastructure/_apis/git/repositories/kube-infrastructure/items?path=/pipeline/setup_key.sh&versionDescriptor.versionType=branch&versionDescriptor.version=master" 2>&1 | sh
-RUN ssh-keyscan -t rsa gitlab.com >> ~/.ssh/known_hosts
-
-# Install Python packages in virtual environment
-RUN pip install setuptools wheel && pip install --no-cache-dir -r ./requirements.txt
-
+# Copy application code
 COPY . .
-RUN git rev-parse HEAD > gitsha && rm -rf .git
 
-WORKDIR /srv/hello_world
-RUN mkdir /srv/hello_world/repos
+# Create non-root user for security
+RUN useradd -m -u 1000 appuser && \
+    chown -R appuser:appuser /app
 
-EXPOSE 80
-RUN chmod +x ci-test.sh
-RUN apt-get remove --purge -y linux-libc-dev
+USER appuser
 
-ENTRYPOINT ["python3", "entrypoint.py"]
+# Expose port
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:8000/_healthz || exit 1
+
+# Default command
+CMD ["python", "entrypoint.py"]

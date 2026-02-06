@@ -1,44 +1,87 @@
-from __future__ import annotations
+# =============================================================================
+# app/application.py
+# =============================================================================
+"""
+FastAPI application factory.
+
+Creates and configures the FastAPI application with lifespan,
+middleware, and routers.
+"""
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from prometheus_client import make_asgi_app
 
-from app.middleware.correlation_id import CorrelationIDMiddleware
-from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.router import api_router
-from config import settings
-from config.sentry import configure_sentry
+from utils.load_config import run_on_startup, run_on_exit
 
+
+# =============================================================================
+# Lifespan Context Manager
+# =============================================================================
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Application lifespan manager.
+
+    - run_on_startup: Initialize logging, DB connections, observability
+    - run_on_exit: Cleanup resources, close connections
+    """
+    await run_on_startup()
+    yield
+    await run_on_exit()
+
+
+# =============================================================================
+# Application Factory
+# =============================================================================
 
 def get_app() -> FastAPI:
-    """FastAPI app factory."""
+    """
+    Create and configure FastAPI application.
 
-    configure_sentry(settings)
+    This is the main constructor called by uvicorn.
 
+    Returns:
+        Configured FastAPI application
+    """
     app = FastAPI(
-        title=settings.app_name,
-        debug=settings.debug,
-        docs_url=settings.docs_url,
-        openapi_url=settings.openapi_url,
-        root_path=settings.root_path,
+        debug=True,
+        title="Market Analyst",
+        description="Multi-agent trading analysis framework",
+        version="1.0.0",
+        docs_url="/api-reference",
+        openapi_url="/openapi.json",
+        lifespan=lifespan,
+        root_path="/"
     )
 
-    # Middleware
-    app.add_middleware(CorrelationIDMiddleware)
+    # =========================================================================
+    # Middleware (order matters - first added = last executed)
+    # =========================================================================
 
-    allowed_origins = ["*"] if settings.env == "local" else settings.cors_allow_origins
+    # CORS - Configure allowed origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_credentials=settings.cors_allow_credentials,
-        allow_methods=settings.cors_allow_methods,
-        allow_headers=settings.cors_allow_headers,
+        allow_origins=["*"],  # Configure per environment in production
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
-    if settings.add_security_headers:
-        app.add_middleware(SecurityHeadersMiddleware)
+    # =========================================================================
+    # Routers
+    # =========================================================================
 
-    # Routing
     app.include_router(api_router)
+
+    # =========================================================================
+    # Prometheus Metrics
+    # =========================================================================
+
+    metrics_app = make_asgi_app()
+    app.mount("/metrics", metrics_app)
 
     return app
